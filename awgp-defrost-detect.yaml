@@ -1,0 +1,154 @@
+blueprint:
+  name: AWGPxxWWF Defrost Detection
+  description: >
+    Sets a boolean when the GE AWGP08WWF/AWGP12WWF enters a defrost cycle and clears it when defrost ends.
+    Optionally turns on a backup heat switch during defrost, then shuts it off after a configurable delay in minutes.
+  domain: automation
+  input:
+    smart_plug_device:
+      name: Smart Plug Device
+      description: The device to monitor power from the heat pump.
+      selector:
+        device: {}
+    smart_plug_power:
+      name: Smart Plug Power Sensor
+      description: The power sensor entity of the smart plug, for reading watts being drawn.
+      selector:
+        entity:
+          domain: sensor
+    heat_pump_device:
+      name: Heat Pump Device
+      description: The heat pump device to check HVAC mode.
+      selector:
+        device:
+          integration: ge_home
+    heat_pump_hvac:
+      name: Heat Pump HVAC Entity
+      description: The climate entity to check if HVAC mode is heat.
+      selector:
+        entity:
+          domain: climate
+    defrost_boolean:
+      name: Defrost Status Boolean
+      description: Input boolean to indicate whether the heat pump is defrosting.
+      selector:
+        entity:
+          domain: input_boolean
+    backup_heat_switch:
+      name: Backup Heat Switch (Optional)
+      description: >
+        (Optional) Backup heat switch entity to turn on during defrost. Leave blank if not used.
+      default: ""
+      selector:
+        entity:
+          domain: switch
+    backup_heat_shutoff_delay:
+      name: Backup Heat Shutoff Delay (minutes)
+      description: Set a delay (in minutes) to keep the backup heat running after the defrost has ended.
+      default: 3
+      selector:
+        number:
+          min: 0
+          max: 10
+          unit_of_measurement: minutes
+          mode: box
+    power_below_threshold:
+      name: Power Below Threshold
+      description: Power below which the compressor is considered off.
+      default: 100
+      selector:
+        number:
+          min: 0
+          max: 920
+          unit_of_measurement: W
+          mode: box
+    power_above_threshold:
+      name: Power Above Threshold
+      description: Power above which the compressor is considered on.
+      default: 85
+      selector:
+        number:
+          min: 0
+          max: 920
+          unit_of_measurement: W
+          mode: box
+    on_delay_seconds:
+      name: Defrost On Delay
+      description: Delay between compressor cycles. Should not need to change, but just in case.
+      default: 45
+      selector:
+        number:
+          min: 0
+          max: 300
+          unit_of_measurement: seconds
+          mode: box
+
+trigger:
+  - platform: device
+    device_id: !input smart_plug_device
+    domain: sensor
+    entity_id: !input smart_plug_power
+    type: power
+    below: !input power_below_threshold
+    alias: Heat pump compressor is off
+
+condition:
+  - condition: device
+    device_id: !input heat_pump_device
+    domain: climate
+    entity_id: !input heat_pump_hvac
+    type: is_hvac_mode
+    hvac_mode: heat
+    enabled: false
+
+action:
+  - choose:
+      # Defrost ended
+      - conditions:
+          - condition: state
+            entity_id: !input defrost_boolean
+            state: "on"
+        sequence:
+          - service: input_boolean.turn_off
+            target:
+              entity_id: !input defrost_boolean
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ input('backup_heat_switch') | string != '' }}"
+                sequence:
+                  - delay:
+                      seconds: "{{ (input('backup_heat_shutoff_delay') | int) * 60 }}"
+                  - service: switch.turn_off
+                    target:
+                      entity_id: !input backup_heat_switch
+
+      # Defrost started
+      - conditions:
+          - condition: state
+            entity_id: !input defrost_boolean
+            state: "off"
+        sequence:
+          - delay:
+              seconds: !input on_delay_seconds
+          - if:
+              - condition: device
+                type: is_power
+                device_id: !input smart_plug_device
+                entity_id: !input smart_plug_power
+                domain: sensor
+                above: !input power_above_threshold
+            then:
+              - service: input_boolean.turn_on
+                target:
+                  entity_id: !input defrost_boolean
+              - choose:
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ input('backup_heat_switch') | string != '' }}"
+                    sequence:
+                      - service: switch.turn_on
+                        target:
+                          entity_id: !input backup_heat_switch
+
+mode: single
